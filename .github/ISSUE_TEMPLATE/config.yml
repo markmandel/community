@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Feature request for Agones
+    url: https://github.com/agones-dev/agones/issues/new/choose
+    about: Feature requests belong in the repository the feature is for. Start there, and link your AFP from that issue.
+  - name: Feature request for the Agones Headlamp plugin
+    url: https://github.com/agones-dev/headlamp-plugin/issues/new/choose
+    about: Feature requests belong in the repository the feature is for. Start there, and link your AFP from that issue.
+  - name: Ask a question
+    url: https://agones.dev/site/community/
+    about: Not sure if you need an AFP, or have another question? Slack, the mailing list and more are on the community page.
+  - name: Report a security issue in Agones
+    url: https://github.com/agones-dev/agones/security/advisories/new
+    about: Please report security vulnerabilities privately, never in a public issue.

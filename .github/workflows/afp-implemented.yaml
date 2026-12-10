@@ -1,0 +1,111 @@
+# Copyright Contributors to Agones a Series of LF Projects, LLC.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Keeps AFP status labels in step with each AFP's originating issue
+# (proposals/<repository>/<issue>-*/ is agones-dev/<repository>#<issue>):
+# - status/implementable -> status/implemented when the issue is closed as completed
+# - status/implemented -> status/implementable if the issue is reopened
+# - comments once, for a maintainer to decide, if the issue is closed as not planned
+#
+# The originating issues are in other repositories, whose events this
+# repository can't see, so this runs on a schedule rather than on events.
+#
+# Note: GitHub disables scheduled workflows in public repositories after 60 days
+# without activity. If that happens, re-enable it from the Actions tab, or run
+# it by hand with "Run workflow".
+name: AFP Implemented
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  implemented:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const afpPath = /^proposals\/([a-z0-9._-]+)\/(\d+)-[^/]+\/README\.md$/;
+            const notPlannedMarker = '<!-- afp-implemented: not-planned -->';
+
+            const afpPRs = async (label) => (await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, labels: label, state: 'all', per_page: 100,
+            })).filter(i => i.pull_request);
+
+            const originatingIssue = async (pr) => {
+              const files = await github.paginate(github.rest.pulls.listFiles, {
+                owner, repo, pull_number: pr.number, per_page: 100,
+              });
+              const match = files
+                .filter(f => f.status === 'added')
+                .map(f => f.filename.match(afpPath))
+                .find(m => m !== null);
+              if (!match) {
+                core.warning(`#${pr.number}: no AFP folder found, skipping.`);
+                return null;
+              }
+              const [, issueRepo, issueNumber] = match;
+              try {
+                const { data } = await github.rest.issues.get({
+                  owner, repo: issueRepo, issue_number: Number(issueNumber),
+                });
+                return data;
+              } catch (err) {
+                if (err.status !== 404) throw err;
+                core.warning(`#${pr.number}: ${owner}/${issueRepo}#${issueNumber} not found, skipping.`);
+                return null;
+              }
+            };
+
+            const relabel = async (pr, from, to, message) => {
+              await github.rest.issues.removeLabel({ owner, repo, issue_number: pr.number, name: from });
+              await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: [to] });
+              await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: message });
+              core.info(`#${pr.number}: ${from} -> ${to}`);
+            };
+
+            for (const pr of await afpPRs('status/implementable')) {
+              const issue = await originatingIssue(pr);
+              if (!issue || issue.state !== 'closed') continue;
+
+              if (issue.state_reason === 'completed') {
+                await relabel(pr, 'status/implementable', 'status/implemented',
+                  `The originating issue ${issue.html_url} was closed as completed, ` +
+                  'so this AFP is now `status/implemented`.');
+              } else if (issue.state_reason === 'not_planned') {
+                const comments = await github.paginate(github.rest.issues.listComments, {
+                  owner, repo, issue_number: pr.number, per_page: 100,
+                });
+                if (!comments.some(c => c.body.includes(notPlannedMarker))) {
+                  await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body:
+                    `${notPlannedMarker}\nThe originating issue ${issue.html_url} was closed as not ` +
+                    'planned. A maintainer should decide what status this AFP should have.' });
+                  core.info(`#${pr.number}: issue closed as not planned, commented.`);
+                }
+              }
+            }
+
+            for (const pr of await afpPRs('status/implemented')) {
+              const issue = await originatingIssue(pr);
+              if (issue && issue.state === 'open') {
+                await relabel(pr, 'status/implemented', 'status/implementable',
+                  `The originating issue ${issue.html_url} was reopened, ` +
+                  'so this AFP is back to `status/implementable`.');
+              }
+            }
